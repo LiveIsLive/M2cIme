@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">粤语输入法</string>
+    <string name="ime_name">普通话转粤语输入法</string>
+    <string name="settings_title">输入法设置</string>
+</resources>
