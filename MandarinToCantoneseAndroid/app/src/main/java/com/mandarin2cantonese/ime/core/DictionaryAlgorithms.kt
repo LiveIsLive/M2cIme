@@ -1,7 +1,5 @@
 package com.mandarin2cantonese.ime.core
 
-import kotlin.math.min
-
 /** Dictionary.cpp 中纯算法部分的一对一移植（简拼、混拼、规则覆盖、输入声母数）。 */
 internal object DictionaryAlgorithms {
 
@@ -134,5 +132,5 @@ internal object DictionaryAlgorithms {
 
     fun sourceTier(source: Int, mode: Int): Int = if (source == mode) 1 else 0
 
-    fun min(a: Int, b: Int): Int = min(a, b)
+    fun min(a: Int, b: Int): Int = kotlin.math.min(a, b)
 }
