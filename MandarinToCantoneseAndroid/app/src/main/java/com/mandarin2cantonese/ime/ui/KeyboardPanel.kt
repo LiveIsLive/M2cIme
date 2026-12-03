@@ -108,7 +108,8 @@ class KeyboardPanel(context: Context) : LinearLayout(context) {
                 addKeyRow(listOf("1，。", "2abc", "3def"), tall = true)
                 addKeyRow(listOf("4ghi", "5jkl", "6mno"), tall = true)
                 addKeyRow(listOf("7pqrs", "8tuv", "9wxyz"), tall = true)
-                addKeyRow(listOf("*", "0空格", "#"), tall = true)
+                addKeyRow(listOf("模式", "0空格", "退格"), tall = true)
+                addKeyRow(listOf("设置", "回车"), tall = false)
             }
             InputMode.STROKE -> {
                 addKeyRow(listOf("一", "丨", "丿", "丶", "乙"), tall = true)

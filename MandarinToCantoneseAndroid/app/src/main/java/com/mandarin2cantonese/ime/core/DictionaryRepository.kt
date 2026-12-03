@@ -19,6 +19,16 @@ class DictionaryRepository(private val context: Context) {
         private const val DB_VERSION_KEY = "dict_version"
         private const val PREF_NAME = "m2c_dict_prefs"
         private const val USER_LIBRARY = "用户自定义词库"
+        private val T9_MAP = mapOf(
+            'a' to '2', 'b' to '2', 'c' to '2',
+            'd' to '3', 'e' to '3', 'f' to '3',
+            'g' to '4', 'h' to '4', 'i' to '4',
+            'j' to '5', 'k' to '5', 'l' to '5',
+            'm' to '6', 'n' to '6', 'o' to '6',
+            'p' to '7', 'q' to '7', 'r' to '7', 's' to '7',
+            't' to '8', 'u' to '8', 'v' to '8',
+            'w' to '9', 'x' to '9', 'y' to '9', 'z' to '9'
+        )
     }
 
     private val dbFile = File(context.filesDir, ASSET_NAME)
@@ -55,6 +65,42 @@ class DictionaryRepository(private val context: Context) {
         if (!columnExists("entries", "pin_modes")) db.execSQL("ALTER TABLE entries ADD COLUMN pin_modes INTEGER NOT NULL DEFAULT 0")
         if (!columnExists("entries", "word_trad")) db.execSQL("ALTER TABLE entries ADD COLUMN word_trad TEXT NOT NULL DEFAULT ''")
         if (!columnExists("entries", "library_id")) db.execSQL("ALTER TABLE entries ADD COLUMN library_id INTEGER")
+        ensureT9Index()
+    }
+
+    private fun ensureT9Index() {
+        if (tableExists("t9_index")) {
+            db.rawQuery("SELECT 1 FROM t9_index LIMIT 1", null).use { if (it.moveToNext()) return }
+        }
+        db.execSQL("DROP TABLE IF EXISTS t9_index")
+        db.execSQL("CREATE TABLE t9_index (digits TEXT NOT NULL, code TEXT NOT NULL)")
+        val seen = HashSet<String>()
+        val rows = ArrayList<Pair<String, String>>()
+        db.rawQuery("SELECT DISTINCT pinyin FROM entries WHERE pinyin <> ''", null).use { c ->
+            while (c.moveToNext()) {
+                val code = c.getString(0) ?: continue
+                val digits = buildString(code.length) {
+                    for (ch in code) if (ch.isLetter()) append(T9_MAP[ch.lowercaseChar()] ?: continue)
+                }
+                if (digits.isEmpty()) continue
+                val key = "$digits\u0000$code"
+                if (seen.add(key)) rows += digits to code
+            }
+        }
+        db.beginTransaction()
+        try {
+            val stmt = db.compileStatement("INSERT INTO t9_index(digits, code) VALUES(?,?)")
+            for ((digits, code) in rows) {
+                stmt.clearBindings()
+                stmt.bindString(1, digits)
+                stmt.bindString(2, code)
+                stmt.executeInsert()
+            }
+            db.execSQL("CREATE INDEX IF NOT EXISTS t9_index_digits_idx ON t9_index(digits)")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     private fun columnExists(table: String, column: String): Boolean {
