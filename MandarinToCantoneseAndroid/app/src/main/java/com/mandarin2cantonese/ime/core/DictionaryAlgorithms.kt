@@ -46,16 +46,20 @@ internal object DictionaryAlgorithms {
     fun initialLenAt(pinyin: String, off: Int, len: Int): Int =
         if (len >= 2 && off + 1 < pinyin.length && pinyin[off] in "zcs" && pinyin[off + 1] == 'h') 2 else 1
 
-    /** 候选词生成规则.txt：逐音节用「完整拼音 / 单声母 / zh-ch-sh 双声母」消耗输入串。 */
+    fun compactPinyin(pinyin: String): String = if (' ' in pinyin) pinyin.replace(" ", "") else pinyin
+
+    fun joinSyllablesSpaced(syllables: List<String>): String = syllables.joinToString(" ")
+
     fun ruleConsume(entry: DictEntry, input: String): Int {
         if (entry.sylLens.isEmpty() || input.isEmpty() || input.length > 127) return 0
-        var cur = BooleanArray(input.length + 1)
-        cur[0] = true
+        var cur = BooleanArray(input.length + 1).also { it[0] = true }
         var off = 0
-        for (ch in entry.sylLens) {
-            val len = ch.code
+        for (i in entry.sylLens.indices) {
+            if (i > 0 && off < entry.pinyin.length && entry.pinyin[off] == ' ') off++
+            val len = entry.sylLens[i].code
             if (len == 0 || off + len > entry.pinyin.length) return 0
             val next = BooleanArray(input.length + 1)
+            var any = false
             for (pos in input.indices) {
                 if (!cur[pos]) continue
                 if (pos + len <= input.length && input.regionMatches(pos, entry.pinyin, off, len)) next[pos + len] = true
@@ -64,7 +68,7 @@ internal object DictionaryAlgorithms {
                 if (pos + 1 < input.length) {
                     val c0 = input[pos]
                     val c1 = input[pos + 1]
-                    val nextIsInitial = pos + 2 == input.length || isInitialLetter(input[pos + 2])
+                    val nextIsInitial = (pos + 2 == input.length) || isInitialLetter(input[pos + 2])
                     if (nextIsInitial && c0 in "zcs" && c1 == 'h' && off + 1 < entry.pinyin.length &&
                         entry.pinyin[off] == c0 && entry.pinyin[off + 1] == 'h'
                     ) next[pos + 2] = true
@@ -84,8 +88,9 @@ internal object DictionaryAlgorithms {
         if (query.isEmpty() || sylLens.isEmpty()) return InitialsMatch.NONE
         var qpos = 0
         var off = 0
-        for (ch in sylLens) {
-            val len = ch.code
+        for (i in sylLens.indices) {
+            if (i > 0 && off < pinyin.length && pinyin[off] == ' ') off++
+            val len = sylLens[i].code
             if (len == 0 || off + len > pinyin.length) return InitialsMatch.NONE
             if (qpos == query.length) return if (off > 0) InitialsMatch.PREFIX else InitialsMatch.NONE
             val initialLen = initialLenAt(pinyin, off, len)
@@ -109,28 +114,28 @@ internal object DictionaryAlgorithms {
                 return if (idx > 0) MixedMatch.PARTIAL else MixedMatch.NONE
             }
             if (idx == sylLens.length) return MixedMatch.NONE
+            var o = off
+            if (idx > 0 && o < pinyin.length && pinyin[o] == ' ') o++
             val len = sylLens[idx].code
-            val initialLen = initialLenAt(pinyin, off, len)
-            if (qpos + len <= query.length && query.regionMatches(qpos, pinyin, off, len)) {
-                val r = rec(idx + 1, off + len, qpos + len)
+            val initialLen = initialLenAt(pinyin, o, len)
+            if (qpos + len <= query.length && query.regionMatches(qpos, pinyin, o, len)) {
+                val r = rec(idx + 1, o + len, qpos + len)
                 if (r != MixedMatch.NONE) return r
             }
-            if (qpos + initialLen <= query.length && query.regionMatches(qpos, pinyin, off, initialLen)) {
-                val r = rec(idx + 1, off + len, qpos + initialLen)
+            if (qpos + initialLen <= query.length && query.regionMatches(qpos, pinyin, o, initialLen)) {
+                val r = rec(idx + 1, o + len, qpos + initialLen)
                 if (r != MixedMatch.NONE) return r
             }
-            if (initialLen > 1 && qpos < query.length && query[qpos] == pinyin[off]) {
-                val r = rec(idx + 1, off + len, qpos + 1)
+            if (initialLen > 1 && qpos < query.length && query[qpos] == pinyin[o]) {
+                val r = rec(idx + 1, o + len, qpos + 1)
                 if (r != MixedMatch.NONE) return r
             }
             val rest = query.length - qpos
-            if (idx > 0 && rest < len && pinyin.regionMatches(off, query, qpos, rest)) return MixedMatch.PARTIAL
+            if (idx > 0 && rest < len && pinyin.regionMatches(o, query, qpos, rest)) return MixedMatch.PARTIAL
             return MixedMatch.NONE
         }
         return rec(0, 0, 0)
     }
-
-    fun sourceTier(source: Int, mode: Int): Int = if (source == mode) 1 else 0
 
     fun min(a: Int, b: Int): Int = kotlin.math.min(a, b)
 }

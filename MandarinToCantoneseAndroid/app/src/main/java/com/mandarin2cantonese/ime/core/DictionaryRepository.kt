@@ -128,11 +128,12 @@ class DictionaryRepository(private val context: Context) {
             ).use { c ->
                 while (c.moveToNext()) {
                     val source = if (c.getInt(12) == 1) 1 else 0
+                    val pinyin = c.getString(3)
                     val entry = DictEntry(
                         id = c.getLong(0),
                         word = c.getString(1),
                         wordTrad = c.getString(2) ?: "",
-                        pinyin = c.getString(3),
+                        pinyin = pinyin,
                         initials = c.getString(4),
                         sylLens = String(c.getBlob(5) ?: ByteArray(0), Charsets.ISO_8859_1),
                         weight = c.getInt(6),
@@ -140,7 +141,9 @@ class DictionaryRepository(private val context: Context) {
                         pinModes = c.getInt(10),
                         libPriority = c.getInt(11),
                         nasalOnly = c.getInt(8) != 0,
-                        validPinyin = c.getInt(9) != 0
+                        // 旧词库的 valid_pinyin 由早期正向最大匹配算出，
+                        // 会把 yinguo / bani 等误判为 0；用当前切分器补算。
+                        validPinyin = c.getInt(9) != 0 || DictionaryAlgorithms.isValidPinyinSequence(pinyin)
                     )
                     if (entry.word.isEmpty() || entry.pinyin.isEmpty()) continue
                     if (userLibraryId != 0L && c.getLong(13) == userLibraryId) userEntryIds += entry.id
@@ -155,12 +158,14 @@ class DictionaryRepository(private val context: Context) {
                 null
             ).use { c ->
                 while (c.moveToNext()) {
+                    val pinyin = c.getString(2)
                     val entry = DictEntry(
                         id = c.getLong(0), word = c.getString(1), wordTrad = c.getString(1),
-                        pinyin = c.getString(2), initials = c.getString(3),
+                        pinyin = pinyin, initials = c.getString(3),
                         sylLens = String(c.getBlob(4) ?: ByteArray(0), Charsets.ISO_8859_1),
                         weight = c.getInt(5), source = c.getInt(6), pinModes = c.getInt(9),
-                        nasalOnly = c.getInt(7) != 0, validPinyin = c.getInt(8) != 0
+                        nasalOnly = c.getInt(7) != 0,
+                        validPinyin = c.getInt(8) != 0 || DictionaryAlgorithms.isValidPinyinSequence(pinyin)
                     )
                     entries += entry
                     entry.pinyin[0].let { entriesByFirstLetter.getOrPut(it) { ArrayList() }.add(entry) }
@@ -246,9 +251,12 @@ class DictionaryRepository(private val context: Context) {
         val qlen = initialsQuery.length
         val pool = entriesByFirstLetter[pinyin[0]].orEmpty() + entriesByFirstLetter[initialsQuery[0]].orEmpty().filter { it !in entriesByFirstLetter[pinyin[0]].orEmpty() }
         for (e in pool) {
-            val elen = e.pinyin.length
-            val pinyinMatch = if (elen >= plen) e.pinyin.startsWith(pinyin) else pinyin.startsWith(e.pinyin)
-            if (pinyinMatch && elen < plen && e.nasalOnly) continue
+            val entryCompact = DictionaryAlgorithms.compactPinyin(e.pinyin)
+            val queryCompact = DictionaryAlgorithms.compactPinyin(pinyin)
+            val elen = entryCompact.length
+            val plenC = queryCompact.length
+            val pinyinMatch = if (elen >= plenC) entryCompact.startsWith(queryCompact) else queryCompact.startsWith(entryCompact)
+            if (pinyinMatch && elen < plenC && e.nasalOnly) continue
 
             var initialsFull = false
             var initialsPrefix = false
@@ -279,9 +287,9 @@ class DictionaryRepository(private val context: Context) {
 
             val rank = when {
                 pinyinMatch -> when {
-                    elen == plen -> if (e.validPinyin) 0 else 5
+                    elen == plenC -> if (e.validPinyin) 0 else 5
                     e.nasalOnly || !e.validPinyin -> 5
-                    mixedFull || DictionaryAlgorithms.coveredSyllableCount(e.sylLens, plen) >= 2 -> 1
+                    mixedFull || DictionaryAlgorithms.coveredSyllableCount(e.sylLens, plenC) >= 2 -> 1
                     e.word.length == 1 -> 2
                     else -> 3
                 }
@@ -290,14 +298,14 @@ class DictionaryRepository(private val context: Context) {
                 else -> 3
             }
             val matchedLen = when {
-                mixedFull -> plen
-                pinyinMatch -> DictionaryAlgorithms.min(plen, elen)
+                mixedFull -> plenC
+                pinyinMatch -> DictionaryAlgorithms.min(plenC, elen)
                 initialsFull -> DictionaryAlgorithms.ruleConsume(e, initialsQuery)
                 else -> 0
             }
             result += MatchedEntry(e).apply {
                 viaInitials = initialsMatch || mixedFull || mixedPartial
-                fullWordMatch = mixedFull || initialsFull || (pinyinMatch && elen <= plen)
+                fullWordMatch = mixedFull || initialsFull || (pinyinMatch && elen <= plenC)
                 matchRank = rank
                 this.matchedLen = matchedLen
             }
@@ -318,7 +326,7 @@ class DictionaryRepository(private val context: Context) {
         return if (inputInitials < 2) {
             result.filter { it.entry.word.length <= inputInitials }.toMutableList()
         } else {
-            result.filter { it.fullWordMatch || it.entry.pinyin.length <= plen || it.entry.word.length <= inputInitials }.toMutableList()
+            result.filter { it.fullWordMatch || DictionaryAlgorithms.compactPinyin(it.entry.pinyin).length <= plenC || it.entry.word.length <= inputInitials }.toMutableList()
         }
     }
 
@@ -383,7 +391,8 @@ class DictionaryRepository(private val context: Context) {
     // ===== 用户词与单次选词学习 =====
 
     fun addUserWord(word: String, pinyin: String): Boolean {
-        if (entries.any { it.pinyin == pinyin && it.word == word }) return false
+        val compact = DictionaryAlgorithms.compactPinyin(pinyin)
+        if (entries.any { DictionaryAlgorithms.compactPinyin(it.pinyin) == compact && it.word == word }) return false
         if (userLibraryId == 0L) {
             val maxOrder = db.rawQuery("SELECT COALESCE(MAX(sort_order),0) FROM libraries WHERE type=0", null).use { c ->
                 if (c.moveToNext()) c.getInt(0) else 0
@@ -396,12 +405,13 @@ class DictionaryRepository(private val context: Context) {
         val syllables = PinyinSegmenter.segment(pinyin)
         val initials = syllables.joinToString("") { DictionaryAlgorithms.initialOfSyllable(it) }
         val sylLens = ByteArray(syllables.size) { syllables[it].length.toByte() }
+        val pinyinToStore = if (syllables.size > 1) DictionaryAlgorithms.joinSyllablesSpaced(syllables) else pinyin
         val nasal = DictionaryAlgorithms.isNasalOnlyPinyin(pinyin)
         val valid = DictionaryAlgorithms.isValidPinyinSequence(pinyin)
         db.execSQL(
             "INSERT INTO entries(word,word_trad,pinyin,initials,syl_lens,weight,source,nasal_only,valid_pinyin,library_id,pin_modes)" +
                 " VALUES(?,?,?,?,?,1000000,0,?,?,?,0)",
-            arrayOf(word, word, pinyin, initials, sylLens, if (nasal) 1 else 0, if (valid) 1 else 0, userLibraryId.toString())
+            arrayOf(word, word, pinyinToStore, initials, sylLens, if (nasal) 1 else 0, if (valid) 1 else 0, userLibraryId.toString())
         )
         loadEntries()
         return true
@@ -409,7 +419,8 @@ class DictionaryRepository(private val context: Context) {
 
     fun promoteSingleChoice(entryId: Long, queryPinyin: String, languageMode: Int) {
         val bit = if (languageMode == 1) 2 else 1
-        db.execSQL("UPDATE entries SET pin_modes = pin_modes & ? WHERE pinyin = ?", arrayOf((bit.inv()).toString(), queryPinyin))
+        val compact = DictionaryAlgorithms.compactPinyin(queryPinyin)
+        db.execSQL("UPDATE entries SET pin_modes = pin_modes & ? WHERE REPLACE(pinyin,' ','') = ?", arrayOf((bit.inv()).toString(), compact))
         val maxWeight = db.rawQuery("SELECT COALESCE(MAX(weight),0) FROM entries", null).use { c ->
             if (c.moveToNext()) c.getInt(0) else 0
         }

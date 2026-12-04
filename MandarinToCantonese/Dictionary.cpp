@@ -81,6 +81,26 @@ namespace
         return out;
     }
 
+    std::string JoinSyllablesSpaced(const std::vector<std::string>& syllables)
+    {
+        std::string out;
+        for (size_t i = 0; i < syllables.size(); ++i)
+        {
+            if (i > 0) out.push_back(' ');
+            out += syllables[i];
+        }
+        return out;
+    }
+
+    std::string CompactPinyin(const std::string& pinyin)
+    {
+        std::string out;
+        out.reserve(pinyin.size());
+        for (char c : pinyin)
+            if (c != ' ') out.push_back(c);
+        return out;
+    }
+
     // 由音节列表生成声母拼接（"ni","hao" -> "nh"）
     std::string BuildInitials(const std::vector<std::string>& syllables)
     {
@@ -137,6 +157,8 @@ namespace
     }
 
     // 按「候选词生成规则」把输入切分为「独立声母 / 完整拼音音节」，尝试与词条逐音节对应
+    // ????????????????????? / ??????????????????
+    // ???e.pinyin ?????????"ran hou"??syl_lens ???????????????
     size_t RuleConsume(const DictEntry& e, const std::string& input)
     {
         if (e.sylLens.empty() || input.empty()) return 0;
@@ -150,6 +172,7 @@ namespace
         size_t off = 0;
         for (size_t i = 0; i < e.sylLens.size(); ++i)
         {
+            if (i > 0 && off < e.pinyin.size() && e.pinyin[off] == ' ') ++off;
             const size_t len = (size_t)(unsigned char)e.sylLens[i];
             if (len == 0 || off + len > e.pinyin.size()) return 0;
 
@@ -160,7 +183,7 @@ namespace
             {
                 if (!cur[pos]) continue;
 
-                // 1) 完整拼音音节
+                // 1) ??????
                 if (pos + len <= input.size() &&
                     input.compare(pos, len, e.pinyin, off, len) == 0)
                 {
@@ -168,7 +191,7 @@ namespace
                     any = true;
                 }
 
-                // 2) 单字母声母
+                // 2) ?????
                 const char c = input[pos];
                 if (c == e.pinyin[off] &&
                     (IsInitialLetter(c) || !IsInitialLetter(e.pinyin[off])))
@@ -177,7 +200,7 @@ namespace
                     any = true;
                 }
 
-                // 3) 完整声母 zh/ch/sh
+                // 3) ???? zh/ch/sh
                 if (pos + 1 < input.size())
                 {
                     const char c0 = input[pos];
@@ -205,15 +228,6 @@ namespace
         return 0;
     }
 
-    // 当前输入模式下各来源的优先层级：1 = 优先，0 = 靠后。
-    // 普通话模式优先普通话词库，粤语模式优先粤语词库。
-    int SourceTier(const DictEntry& e, int mode)
-    {
-        if (mode == 1)
-            return (e.source == LangSource::Cantonese) ? 1 : 0;
-        return (e.source == LangSource::Mandarin) ? 1 : 0;
-    }
-
     enum class InitialsMatch { None, Prefix, Full };
 
     InitialsMatch MatchInitials(const std::string& pinyin, const std::string& sylLens,
@@ -225,6 +239,7 @@ namespace
         size_t off = 0;
         for (size_t i = 0; i < sylLens.size(); ++i)
         {
+            if (i > 0 && off < pinyin.size() && pinyin[off] == ' ') ++off;
             const size_t len = (size_t)(unsigned char)sylLens[i];
             if (len == 0 || off + len > pinyin.size()) return InitialsMatch::None;
 
@@ -263,6 +278,7 @@ namespace
         }
         if (idx == sylLens.size()) return MixedMatch::None;
 
+        if (idx > 0 && off < pinyin.size() && pinyin[off] == ' ') ++off;
         const size_t len = (size_t)(unsigned char)sylLens[idx];
         const size_t initialLen = InitialLenAt(pinyin, off, len);
 
@@ -886,7 +902,10 @@ bool Dictionary::LoadFromDatabase(const std::wstring& path)
             e.source = (libType == 1) ? LangSource::Cantonese : LangSource::Mandarin;
             e.libPriority = libPrio;
             e.nasalOnly = nasalOnly != 0;
-            e.validPinyin = validPinyin != 0;
+            // 旧词库的 valid_pinyin 由早期的正向最大匹配算出，
+            // 会把 "yinguo" 误判为 ying|uo、"bani" 误判为 ban|i 而记成 0。
+            // 这里用当前的切分器补算一次，让旧词库无需重新导入也能恢复正确排序。
+            e.validPinyin = validPinyin != 0 || IsValidPinyinSequence(e.pinyin);
             e.pinModes = pinModes;
             entries_.push_back(std::move(e));
             ++added;
@@ -1016,6 +1035,8 @@ bool Dictionary::PromoteSingleChoice(const DictEntry& entry,
 {
     EnsureLoaded();
     if (entry.id <= 0 || entry.pinyin.empty() || queryPinyin.empty()) return false;
+    const std::string queryCompact = CompactPinyin(queryPinyin);
+    const std::string entryCompact = CompactPinyin(entry.pinyin);
 
     // 只影响当前输入模式，避免普通话/粤语模式的个人偏好互相干扰
     const int bit = (mode == 1) ? 2 : 1;
@@ -1030,11 +1051,11 @@ bool Dictionary::PromoteSingleChoice(const DictEntry& entry,
     int maxWeight = 0;
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db,
-            "SELECT MAX(weight) FROM entries WHERE pinyin=?1 OR pinyin=?2",
+            "SELECT MAX(weight) FROM entries WHERE REPLACE(pinyin,' ','')=?1 OR REPLACE(pinyin,' ','')=?2",
             -1, &stmt, nullptr) == SQLITE_OK)
     {
-        sqlite3_bind_text(stmt, 1, queryPinyin.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 2, entry.pinyin.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 1, queryCompact.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, entryCompact.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(stmt) == SQLITE_ROW) maxWeight = sqlite3_column_int(stmt, 0);
         sqlite3_finalize(stmt);
     }
@@ -1045,14 +1066,15 @@ bool Dictionary::PromoteSingleChoice(const DictEntry& entry,
     ExecSql(db, "BEGIN;");
 
     // 先清掉同一查询拼音下其它词条的该模式置顶标记（最后一次选择生效）
+        // 清除同一拼音下该模式的旧置顶（兼容 pinyin 带空格的新格式）
     stmt = nullptr;
     if (sqlite3_prepare_v2(db,
-            "UPDATE entries SET pin_modes = pin_modes & ?1 WHERE pinyin=?2",
+            "UPDATE entries SET pin_modes = pin_modes & ?1 WHERE REPLACE(pinyin,' ','')=?2",
             -1, &stmt, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_int(stmt, 1, ~bit);
-        sqlite3_bind_text(stmt, 2, queryPinyin.c_str(), -1, SQLITE_TRANSIENT);
-        ok = (sqlite3_step(stmt) == SQLITE_DONE);
+        sqlite3_bind_text(stmt, 2, queryCompact.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }
     else ok = false;
@@ -1361,10 +1383,11 @@ bool Dictionary::ImportQcelLibrary(const std::wstring& qcelPath, std::wstring& o
         const auto syllables = SplitSyllables(p.first, p.first);
         const std::string initials = BuildInitials(syllables);
         const std::string syl = EncodeSyllableLengths(syllables);
+        const std::string pinyinToStore = (syllables.size() > 1) ? JoinSyllablesSpaced(syllables) : p.first;
         const int weight = baseWeight - (int)i;
         sqlite3_reset(ins);
         sqlite3_bind_text(ins, 1, WideToUtf8(p.second).c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(ins, 2, p.first.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins, 2, pinyinToStore.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(ins, 3, initials.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_blob(ins, 4, syl.data(), (int)syl.size(), SQLITE_TRANSIENT);
         sqlite3_bind_int(ins, 5, weight);
@@ -1503,17 +1526,19 @@ std::vector<DictEntry> Dictionary::QueryOnce(const std::string& pinyin, int mode
     std::vector<DictEntry> result;
     if (pinyin.empty()) return result;
 
-    const size_t plen = pinyin.size();
+    const std::string queryCompact = CompactPinyin(pinyin);
+    const size_t plen = queryCompact.size();
     const size_t qlen = initialsQuery.size();
 
     for (const auto& e : entries_)
     {
-        const size_t elen = e.pinyin.size();
+        const std::string entryCompact = CompactPinyin(e.pinyin);
+        const size_t elen = entryCompact.size();
         bool pinyinMatch = false;
         if (elen >= plen)
-            pinyinMatch = (e.pinyin.compare(0, plen, pinyin) == 0);
+            pinyinMatch = (entryCompact.compare(0, plen, queryCompact) == 0);
         else
-            pinyinMatch = (pinyin.compare(0, elen, e.pinyin) == 0);
+            pinyinMatch = (queryCompact.compare(0, elen, entryCompact) == 0);
 
         if (pinyinMatch && elen < plen && e.nasalOnly)
             continue;
@@ -1612,7 +1637,7 @@ std::vector<DictEntry> Dictionary::QueryOnce(const std::string& pinyin, int mode
             // 同字数时词频优先；拼音长度只作为完全同权重时的兜底。
             if (a.weight != b.weight)
                 return a.weight > b.weight;
-            return a.pinyin.size() < b.pinyin.size();
+            return CompactPinyin(a.pinyin).size() < CompactPinyin(b.pinyin).size();
         });
 
     if (inputInitials < 2)
@@ -1631,7 +1656,7 @@ std::vector<DictEntry> Dictionary::QueryOnce(const std::string& pinyin, int mode
             [inputInitials, plen](const DictEntry& e)
             {
                 return !e.fullWordMatch &&
-                       e.pinyin.size() > plen &&
+                       CompactPinyin(e.pinyin).size() > plen &&
                        e.word.size() > inputInitials;
             }),
             result.end());

@@ -98,21 +98,48 @@ def traditional_of(word: str) -> str:
     return S2T.convert(word) if S2T else ""
 
 
-def segment(text):
-    """正向最大匹配切分，返回 (音节列表, 剩余无法切分的部分)。"""
+def _try_full_segment(letters):
+    """回溯尝试把整个 letters 完整切分为合法音节；失败返回 None。"""
+    n = len(letters)
+    memo = {}
     out = []
-    i, n = 0, len(text)
-    while i < n:
-        best = 0
-        for length in range(6, 0, -1):
-            if i + length <= n and text[i:i + length] in SYLLABLES:
-                best = length
-                break
-        if best == 0:
-            return out, text[i:]
-        out.append(text[i:i + best])
-        i += best
-    return out, ""
+
+    def dfs(pos):
+        if pos == n:
+            return True
+        if pos in memo:
+            return memo[pos]
+        for length in range(min(6, n - pos), 0, -1):
+            sub = letters[pos:pos + length]
+            if sub not in SYLLABLES:
+                continue
+            out.append(sub)
+            if dfs(pos + length):
+                memo[pos] = True
+                return True
+            out.pop()
+        memo[pos] = False
+        return False
+
+    return out if dfs(0) else None
+
+
+def segment(text):
+    """回溯切分，返回 (音节列表, 剩余无法切分的部分)。
+
+    与 PinyinSegmenter.cpp / PinyinSegmenter.kt 保持一致：
+    "yinguo" 先试 ying|uo（uo 非法），失败后改为 yin|guo。
+    """
+    letters = "".join(c for c in text if ("a" <= c <= "z") or ("A" <= c <= "Z"))
+    if not letters:
+        return [], ""
+
+    # 找最长的可完整切分前缀，剩余部分作为 remainder。
+    for cut in range(len(letters), 0, -1):
+        result = _try_full_segment(letters[:cut])
+        if result is not None:
+            return result, letters[cut:]
+    return [], letters
 
 
 def split_syllables(raw, key):
@@ -188,11 +215,12 @@ def parse_yaml(path, source, has_weight):
                 continue
 
             syllables = split_syllables(pinyin_raw.decode("utf-8"), key)
+            pinyin_spaced = " ".join(syllables) if len(syllables) > 1 else key
             word_text = word.decode("utf-8")
             entries.append((
                 word_text,
                 traditional_of(word_text),
-                key,
+                pinyin_spaced,
                 "".join(initial_of(s) for s in syllables),
                 bytes(len(s) for s in syllables),
                 weight,
